@@ -565,6 +565,31 @@ function normalizarConsultaFrase(texto) {
 // PREÇOS
 // ==========================================
 
+function precoSobConsulta(valor) {
+  if (valor === null || valor === undefined || String(valor).trim() === "") {
+    return true;
+  }
+
+  if (typeof valor === "number") {
+    return !Number.isFinite(valor) || valor <= 0;
+  }
+
+  let texto = String(valor)
+    .replace(/[R$\s]/g, "")
+    .trim();
+
+  if (!texto) return true;
+
+  // Formato brasileiro: 1.234,50
+  if (texto.includes(",")) {
+    texto = texto.replace(/\./g, "").replace(",", ".");
+  }
+
+  const numero = Number(texto);
+
+  return !Number.isFinite(numero) || numero <= 0;
+}
+
 function converterPreco(valor) {
   if (valor === null || valor === undefined || valor === "") {
     return null;
@@ -1461,14 +1486,17 @@ module.exports = async (req, res) => {
 
     const produtoEncontrado = resultado.produto;
 
-    const precoFormatado = formatarPreco(produtoEncontrado.precoOriginal);
+    const semPreco = precoSobConsulta(produtoEncontrado.precoOriginal);
 
-    const ipi = IPI_PADRAO;
+    const precoFormatado = semPreco
+      ? "Preço sob Consulta"
+      : formatarPreco(produtoEncontrado.precoOriginal);
 
-    const message =
-      `${produtoEncontrado.produto} ` +
-      `(ref. ${produtoEncontrado.referencia}): ` +
-      `R$ ${precoFormatado} + ${ipi} de IPI.`;
+    const ipi = semPreco ? null : IPI_PADRAO;
+
+    const message = semPreco
+      ? `${produtoEncontrado.produto} (ref. ${produtoEncontrado.referencia}): Preço sob Consulta.`
+      : `${produtoEncontrado.produto} (ref. ${produtoEncontrado.referencia}): R$ ${precoFormatado} + ${ipi} de IPI.`;
 
     return res.status(200).json({
       status: "success",
@@ -1477,6 +1505,7 @@ module.exports = async (req, res) => {
       produto: produtoEncontrado.produto,
       referencia: String(produtoEncontrado.referencia),
       preco: precoFormatado,
+      preco_sob_consulta: semPreco,
       ipi,
       ddd,
       message,
