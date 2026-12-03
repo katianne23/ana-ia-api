@@ -18,6 +18,9 @@ const ABA_CONTATOS_GID = 1846076689;
 
 const IPI_PADRAO = "5,2%";
 
+// Máximo de opções mostradas ao cliente por mensagem.
+const MAX_OPCOES = 3;
+
 // ==========================================
 // CONEXÃO GOOGLE
 // ==========================================
@@ -455,6 +458,38 @@ function avaliarAtributos(busca, candidato) {
 }
 
 // ==========================================
+// BUSCA GENÉRICA (SEM CARACTERÍSTICA)
+// ==========================================
+
+// Verdadeiro quando o cliente informou só o nome do produto:
+// sem referência, medida, dimensão, capacidade ou atributo.
+// Usado para NÃO listar opções e pedir mais detalhes.
+
+function buscaSemCaracteristica(texto) {
+  const original = String(texto || "").trim();
+
+  // Referência informada (ex.: "Ref. 177", "177", "A038"):
+  // não é busca genérica.
+  if (extrairReferencia(original)) return false;
+
+  if (/^[\w.\-/]*\d[\w.\-/]*$/.test(original)) return false;
+
+  const c = extrairCaracteristicas(original);
+  const t = normalizarParaAtributo(original);
+
+  const temAtributo = GRUPOS_ATRIBUTOS.some((g) =>
+    g.opcoes.some((o) => t.includes(o)),
+  );
+
+  return (
+    !c.medidasSimples.length &&
+    !c.dimensoes.length &&
+    !c.capacidades.length &&
+    !temAtributo
+  );
+}
+
+// ==========================================
 // PESO DAS PALAVRAS
 // ==========================================
 
@@ -846,9 +881,6 @@ function avaliarCandidato(produtoInformado, item) {
 }
 
 // ==========================================
-// BUSCA DE PRODUTOS
-// ==========================================
-// ==========================================
 // BUSCA DE PRODUTOS POR REFERÊNCIA E NOME
 // ==========================================
 
@@ -1139,6 +1171,20 @@ function buscarProduto(linhas, produtoInformado, planilha, idCatalogo = "") {
       }
     }
 
+    // Nome exatamente igual à busca vence nomes mais longos
+    // que apenas contêm o texto pesquisado.
+    const nomesExatos = unicos.filter(
+      (item) => normalizarTexto(item.produto) === fraseBusca,
+    );
+
+    if (nomesExatos.length === 1) {
+      return {
+        tipo: "encontrado",
+        produto: nomesExatos[0],
+        confianca: 1,
+      };
+    }
+
     // Uma única correspondência comercial:
     // retorna diretamente o produto e libera a consulta do preço.
     if (unicos.length === 1) {
@@ -1151,6 +1197,7 @@ function buscarProduto(linhas, produtoInformado, planilha, idCatalogo = "") {
 
     // Mais de uma correspondência:
     // solicita confirmação do cliente.
+    // O corte de opções é feito no handler da API.
     return {
       tipo: "ambiguo",
       candidatos: unicos.map((item) => avaliarCandidato(buscaOriginal, item)),
@@ -1158,7 +1205,7 @@ function buscarProduto(linhas, produtoInformado, planilha, idCatalogo = "") {
   }
 
   // ==========================================
-  // 6. BUSCAR NOME EXATO
+  // 6.1 BUSCAR NOME EXATO (POR TOKENS)
   // ==========================================
 
   const tokensBusca = obterTokens(buscaOriginal).join(" ");
@@ -1310,6 +1357,9 @@ function buscarProduto(linhas, produtoInformado, planilha, idCatalogo = "") {
   // 9. RETORNAR OPÇÕES PARA O CLIENTE
   // ==========================================
 
+  // O corte de opções (MAX_OPCOES) e a trava de busca
+  // genérica são aplicados no handler da API.
+
   return {
     tipo: "ambiguo",
     candidatos: relevantes.slice(0, 5),
@@ -1411,7 +1461,7 @@ module.exports = async (req, res) => {
         id_catalogo: idCatalogo,
         ddd,
         message:
-          "A variação selecionada não foi localizada no catálogo atual. Faça uma nova busca pelo produto.",
+          "A variação selecionada não foi localizada no catálogo atual. Refaça a consulta uma vez sem id_catalogo, usando o nome comercial exato da opção escolhida. Se falhar, peça a referência ao cliente.",
       });
     }
 
@@ -1456,7 +1506,26 @@ module.exports = async (req, res) => {
         }
       }
 
-      const opcoes = candidatosUnicos.map((item, indice) => ({
+      // Muitas variações e o cliente não deu nenhuma característica:
+      // não lista opções, manda perguntar.
+      if (
+        candidatosUnicos.length > MAX_OPCOES &&
+        buscaSemCaracteristica(produto)
+      ) {
+        return res.status(200).json({
+          status: "need_more_info",
+          success: false,
+          produto_solicitado: produto,
+          ddd,
+          message:
+            "Há muitas variações para este produto. Pergunte ao cliente UMA característica (medida, formato, material, modelo ou referência) antes de consultar. Não liste opções e não informe preço.",
+        });
+      }
+
+      // Limita as opções exibidas.
+      const candidatosExibidos = candidatosUnicos.slice(0, MAX_OPCOES);
+
+      const opcoes = candidatosExibidos.map((item, indice) => ({
         opcao: indice + 1,
         id_catalogo: item.id_catalogo,
         referencia: item.referencia,
@@ -1470,18 +1539,20 @@ module.exports = async (req, res) => {
         `Encontrei ${opcoes.length} opções para o produto "${produto}".\n\n` +
         `${listaOpcoes}\n\n` +
         `Apresente as opções ao cliente pelo número, nome e referência. ` +
-        `Não informe preços nesta etapa. Aguarde o cliente escolher uma opção.`;
+        `Não informe preços nesta etapa. Aguarde o cliente escolher uma opção. ` +
+        `Quando ele escolher, consulte de novo enviando o nome comercial exato e o id_catalogo da opção, nunca o número da opção.`;
 
       return res.status(200).json({
         status: "multiple_matches",
         success: false,
         produto_solicitado: produto,
         ddd,
-        candidatos: candidatosUnicos,
+        candidatos: candidatosExibidos,
         opcoes,
         message,
       });
     }
+
     // 9. PRODUTO ENCONTRADO
 
     const produtoEncontrado = resultado.produto;
